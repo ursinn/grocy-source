@@ -215,6 +215,34 @@ class HAHelperConnectionService {
 		HAHelperLogger.info('Connection', 'Connection ready - modules can now resubscribe');
 	}
 
+	// Calls back with (oldState, newState) for each live state change of an entity, never
+	// with its current state on subscribing or reconnecting. Returns an unsubscribe function.
+	subscribeStateChanges(entityId, callback) {
+		if (!this.connection || !this.connection.connected) {
+			HAHelperLogger.warn('Connection', `Cannot subscribe to ${entityId} - not connected`);
+			return () => {};
+		}
+
+		let active = true;
+		const subscription = this.connection.subscribeEvents((event) => {
+			if (active && event.data.entity_id === entityId) {
+				callback(event.data.old_state, event.data.new_state);
+			}
+		}, "state_changed");
+		subscription.catch((error) => {
+			HAHelperLogger.error('Connection', `Failed to subscribe to ${entityId}:`, error);
+		});
+
+		const unsubscribe = () => {
+			active = false;
+			this.activeSubscriptions.delete(unsubscribe);
+			// Fails when the connection is already gone, and the subscription with it
+			subscription.then((stop) => stop()).catch(() => {});
+		};
+		this.activeSubscriptions.add(unsubscribe);
+		return unsubscribe;
+	}
+
 	// Clean subscription API - returns unsubscribe function
 	subscribe(entityIds, callback) {
 		HAHelperLogger.debug('Connection', `Subscribe called for entities: ${entityIds.join(', ')}`);
