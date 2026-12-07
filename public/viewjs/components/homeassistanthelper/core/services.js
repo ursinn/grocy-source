@@ -8,6 +8,8 @@ class HAHelperConnectionService {
 
 		// Simple subscription tracking for cleanup on disconnect
 		this.activeSubscriptions = new Set();
+		this.readyConnection = null;
+		this.missedSubscription = false;
 	}
 
 	async connect() {
@@ -208,8 +210,12 @@ class HAHelperConnectionService {
 	}
 
 	_handleReconnection() {
-		// Notify modules to resubscribe after reconnection
-		// This ensures subscriptions are re-established after Home Assistant reconnects
+		// On reconnecting, the same connection restores its subscriptions itself. Doing it here
+		// too would cancel new ones: the old ones unsubscribe with ids that are in use again.
+		if (this.connection === this.readyConnection && !this.missedSubscription) return;
+		this.readyConnection = this.connection;
+		this.missedSubscription = false;
+
 		HAHelperLogger.debug('Connection', 'Notifying observers of connection ready event');
 		this.model.notifyObservers('onConnectionReady', { connection: this.connection });
 		HAHelperLogger.info('Connection', 'Connection ready - modules can now resubscribe');
@@ -220,6 +226,7 @@ class HAHelperConnectionService {
 	subscribeStateChanges(entityId, callback) {
 		if (!this.connection || !this.connection.connected) {
 			HAHelperLogger.warn('Connection', `Cannot subscribe to ${entityId} - not connected`);
+			this.missedSubscription = true;
 			return () => {};
 		}
 
@@ -249,6 +256,7 @@ class HAHelperConnectionService {
 
 		if (!this.connection || !this.connection.connected) {
 			HAHelperLogger.warn('Connection', `Cannot subscribe to ${entityIds.join(', ')} - connection: ${!!this.connection}, connected: ${this.connection?.connected}`);
+			this.missedSubscription = true;
 			return () => {}; // Return no-op function
 		}
 
