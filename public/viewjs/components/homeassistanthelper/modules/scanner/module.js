@@ -326,16 +326,23 @@ export class HAHelperScannerModule extends HAHelperBaseModule {
 		}
 	}
 
-	// The scanner is an event entity: its state is the time of the last scan and its
-	// barcode attribute the code. Coming back from unavailable it shows its last scan
-	// again, which is not a new one (Home Assistant's event.received trigger does the same).
+	// The scanner is an event entity: its state is the time of the last scan. The code is
+	// scan.barcode, the scan as the scanner sent it: Home Assistant keeps a string inside
+	// that attribute as it came. A barcode attribute of its own is the older form, and in a
+	// template entity not the exact code: there a code of only digits is a number (rounded
+	// here past 16 digits) and 12.50 is 12.5. Coming back from unavailable the entity shows
+	// its last scan again, which is not a new one (Home Assistant's event.received trigger
+	// does the same).
 	handleScannerStateChange(oldState, newState) {
 		if (!oldState || !newState || oldState.state === newState.state) return;
 		if (oldState.state === 'unavailable' || ['unavailable', 'unknown'].includes(newState.state)) return;
 
-		const barcode = newState.attributes.barcode;
-		if (!barcode) {
-			HAHelperLogger.warn('ScannerModule', `No barcode attribute in ${newState.entity_id}`);
+		const scan = newState.attributes.scan;
+		const barcode = scan && typeof scan === 'object' && scan.barcode != null && scan.barcode !== ''
+			? scan.barcode
+			: newState.attributes.barcode;
+		if (barcode == null || barcode === '') {
+			HAHelperLogger.warn('ScannerModule', `No scan.barcode or barcode attribute in ${newState.entity_id}`);
 			return;
 		}
 
