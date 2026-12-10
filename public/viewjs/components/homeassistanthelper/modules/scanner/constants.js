@@ -22,7 +22,7 @@ export class HAHelperScannerConstants {
 
 			// Scanner-specific messages
 			MESSAGES: {
-				ENTITY_REQUIRED: 'Please enter the scanner entity ID (e.g. sensor.barcode_scanner)',
+				ENTITY_REQUIRED: 'Please enter the scanner entity ID (e.g. event.barcode_scanner)',
 				ENABLED: 'Scanner enabled - focus an input to scan',
 				DISABLED: 'Scanner disabled',
 				WAITING_FOR_SCAN: 'Waiting for barcode scan',

@@ -8,6 +8,8 @@ class HAHelperConnectionService {
 
 		// Simple subscription tracking for cleanup on disconnect
 		this.activeSubscriptions = new Set();
+		this.readyConnection = null;
+		this.missedSubscription = false;
 	}
 
 	async connect() {
@@ -208,11 +210,44 @@ class HAHelperConnectionService {
 	}
 
 	_handleReconnection() {
-		// Notify modules to resubscribe after reconnection
-		// This ensures subscriptions are re-established after Home Assistant reconnects
+		// On reconnecting, the same connection restores its subscriptions itself. Doing it here
+		// too would cancel new ones: the old ones unsubscribe with ids that are in use again.
+		if (this.connection === this.readyConnection && !this.missedSubscription) return;
+		this.readyConnection = this.connection;
+		this.missedSubscription = false;
+
 		HAHelperLogger.debug('Connection', 'Notifying observers of connection ready event');
 		this.model.notifyObservers('onConnectionReady', { connection: this.connection });
 		HAHelperLogger.info('Connection', 'Connection ready - modules can now resubscribe');
+	}
+
+	// Calls back with (oldState, newState) for each live state change of an entity, never
+	// with its current state on subscribing or reconnecting. Returns an unsubscribe function.
+	subscribeStateChanges(entityId, callback) {
+		if (!this.connection || !this.connection.connected) {
+			HAHelperLogger.warn('Connection', `Cannot subscribe to ${entityId} - not connected`);
+			this.missedSubscription = true;
+			return () => {};
+		}
+
+		let active = true;
+		const subscription = this.connection.subscribeEvents((event) => {
+			if (active && event.data.entity_id === entityId) {
+				callback(event.data.old_state, event.data.new_state);
+			}
+		}, "state_changed");
+		subscription.catch((error) => {
+			HAHelperLogger.error('Connection', `Failed to subscribe to ${entityId}:`, error);
+		});
+
+		const unsubscribe = () => {
+			active = false;
+			this.activeSubscriptions.delete(unsubscribe);
+			// Fails when the connection is already gone, and the subscription with it
+			subscription.then((stop) => stop()).catch(() => {});
+		};
+		this.activeSubscriptions.add(unsubscribe);
+		return unsubscribe;
 	}
 
 	// Clean subscription API - returns unsubscribe function
@@ -221,6 +256,7 @@ class HAHelperConnectionService {
 
 		if (!this.connection || !this.connection.connected) {
 			HAHelperLogger.warn('Connection', `Cannot subscribe to ${entityIds.join(', ')} - connection: ${!!this.connection}, connected: ${this.connection?.connected}`);
+			this.missedSubscription = true;
 			return () => {}; // Return no-op function
 		}
 

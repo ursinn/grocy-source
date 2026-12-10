@@ -14,10 +14,6 @@ export class HAHelperScannerModule extends HAHelperBaseModule {
 		this.scannerData = {
 			targetInput: null
 		};
-
-		// Debounce/Deduplication state
-		this.updateDebounceTimer = null;
-		this.pendingEntityUpdate = null;
 	}
 
 	static getMetadata() {
@@ -314,38 +310,15 @@ export class HAHelperScannerModule extends HAHelperBaseModule {
 
 		HAHelperLogger.debug('ScannerModule', `About to subscribe to entity: ${scannerEntityId}`);
 
-		// Track if this is the first update (initial state) to filter it out
-		let isFirstUpdate = true;
-
-		// Subscribe to the scanner entity using the new subscription API
-		this.entityUnsubscribe = this.core.connectionService.subscribe([scannerEntityId], (entities) => {
-			HAHelperLogger.debug('ScannerModule', `Scanner module callback triggered with entities: ${Object.keys(entities).join(', ')}`);
-			const scannerEntity = entities[scannerEntityId];
-
-			if (scannerEntity) {
-				if (isFirstUpdate) {
-					HAHelperLogger.debug('ScannerModule', `Ignoring initial entity state: ${scannerEntity.state}`);
-					isFirstUpdate = false;
-					return;
-				}
-
-				HAHelperLogger.debug('ScannerModule', `Processing scanner entity update: ${JSON.stringify(scannerEntity)}`);
-				this.handleScannerEntityUpdate(scannerEntity);
-			} else {
-				HAHelperLogger.debug('ScannerModule', `No entity found for ${scannerEntityId} in callback`);
-			}
-		});
+		this.entityUnsubscribe = this.core.connectionService.subscribeStateChanges(
+			scannerEntityId,
+			(oldState, newState) => this.handleScannerStateChange(oldState, newState)
+		);
 
 		HAHelperLogger.info('ScannerModule', `Subscribed to scanner entity: ${scannerEntityId}`);
 	}
 
 	unsubscribeFromEntity() {
-		if (this.updateDebounceTimer) {
-			clearTimeout(this.updateDebounceTimer);
-			this.updateDebounceTimer = null;
-			this.pendingEntityUpdate = null;
-		}
-
 		if (this.entityUnsubscribe) {
 			this.entityUnsubscribe();
 			this.entityUnsubscribe = null;
@@ -353,55 +326,28 @@ export class HAHelperScannerModule extends HAHelperBaseModule {
 		}
 	}
 
-	handleScannerEntityUpdate(entity) {
-		// Buffer updates to handle duplicate events from Home Assistant.
-		// When an entity update involves both state and attribute changes, HA often emits two events:
-		// 1. Attribute change (with OLD state)
-		// 2. State change (with NEW state)
-		// Both events share the same Context ID. We debounce to capture the second, correct event.
-		const debounceTime = 50;
+	// The scanner is an event entity: its state is the time of the last scan. The code is
+	// scan.barcode, the scan as the scanner sent it: Home Assistant keeps a string inside
+	// that attribute as it came. A barcode attribute of its own is the older form, and in a
+	// template entity not the exact code: there a code of only digits is a number (rounded
+	// here past 16 digits) and 12.50 is 12.5. Coming back from unavailable the entity shows
+	// its last scan again, which is not a new one (Home Assistant's event.received trigger
+	// does the same).
+	handleScannerStateChange(oldState, newState) {
+		if (!oldState || !newState || oldState.state === newState.state) return;
+		if (oldState.state === 'unavailable' || ['unavailable', 'unknown'].includes(newState.state)) return;
 
-		if (this.updateDebounceTimer) {
-			const pending = this.pendingEntityUpdate;
-			// If incoming update shares the same context as pending, it's the second part of the update pair (e.g. state change following attribute change).
-			// Supersede the pending update with this new one.
-			const isSameContext = pending?.context?.id && entity?.context?.id && pending.context.id === entity.context.id;
-
-			if (isSameContext) {
-				HAHelperLogger.debug('ScannerModule', `Superseding pending update (Context: ${pending.context.id})`);
-				this.pendingEntityUpdate = entity;
-				return;
-			}
-
-			// Different context - process pending immediately and schedule new one
-			HAHelperLogger.debug('ScannerModule', 'Flushing pending update due to new context');
-			clearTimeout(this.updateDebounceTimer);
-			this._processEntityUpdateImmediately(pending);
-		}
-
-		this.pendingEntityUpdate = entity;
-		this.updateDebounceTimer = setTimeout(() => {
-			this.updateDebounceTimer = null;
-			const entityToProcess = this.pendingEntityUpdate;
-			this.pendingEntityUpdate = null;
-
-			if (entityToProcess) {
-				this._processEntityUpdateImmediately(entityToProcess);
-			}
-		}, debounceTime);
-	}
-
-	_processEntityUpdateImmediately(entity) {
-		const barcode = entity.state;
-
-		if (!barcode || barcode === 'unknown' || barcode === 'unavailable') {
-			HAHelperLogger.debug('ScannerModule', `Invalid scanner state: ${barcode}`);
+		const scan = newState.attributes.scan;
+		const barcode = scan && typeof scan === 'object' && scan.barcode != null && scan.barcode !== ''
+			? scan.barcode
+			: newState.attributes.barcode;
+		if (barcode == null || barcode === '') {
+			HAHelperLogger.warn('ScannerModule', `No scan.barcode or barcode attribute in ${newState.entity_id}`);
 			return;
 		}
 
-		// Process scanner data directly within the module
-		this._processScannerData(barcode);
-		HAHelperLogger.info('ScannerModule', `Scanner entity update: ${barcode}`);
+		HAHelperLogger.info('ScannerModule', `Scanned: ${barcode}`);
+		this._processScannerData(String(barcode));
 	}
 
 	async validateConfig(config, validateEntity) {
